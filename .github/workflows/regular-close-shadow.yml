@@ -1,0 +1,55 @@
+name: Regular Session Close Snapshot
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Write the validated close snapshot to Drive (requires repository opt-in)'
+        type: boolean
+        default: false
+  schedule:
+    # 21:19 UTC covers both 20:00 and 21:00 UTC New York closes.
+    # Leave unarmed until a measured shadow run passes; Python validates the session calendar.
+    - cron: '19 21 * * 1-5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harvester-regular-close-snapshot
+  cancel-in-progress: false
+
+jobs:
+  close:
+    if: github.event_name == 'workflow_dispatch' || vars.HARVESTER_EOD_SCHEDULE == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install 'exchange-calendars==4.11' 'yfinance==1.8.0' 'google-api-python-client==2.203.0' 'google-auth==2.63.3'
+      - run: python scripts/test_regular_close_snapshot.py
+      - name: Collect latest completed session (shadow by default)
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          HARVESTER_EOD_DAILY_FOLDER_ID: ${{ vars.HARVESTER_EOD_DAILY_FOLDER_ID }}
+          HARVESTER_EOD_SYSTEM_MAP_FOLDER_ID: ${{ vars.HARVESTER_EOD_SYSTEM_MAP_FOLDER_ID }}
+          HARVESTER_EOD_PUBLISH: ${{ vars.HARVESTER_EOD_PUBLISH }}
+          REQUEST_PUBLISH: ${{ inputs.publish || (github.event_name == 'schedule' && vars.HARVESTER_EOD_AUTO_PUBLISH == 'true') }}
+        run: |
+          args=(--daily-folder "$HARVESTER_EOD_DAILY_FOLDER_ID" --output "$RUNNER_TEMP/regular-close-private.json" --summary regular-close-summary.json)
+          if [ "$REQUEST_PUBLISH" = 'true' ]; then
+            args+=(--publish-folder "$HARVESTER_EOD_SYSTEM_MAP_FOLDER_ID")
+          fi
+          python scripts/regular_close_snapshot.py "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: harvester-regular-close-summary
+          path: regular-close-summary.json
+          if-no-files-found: ignore
+          retention-days: 7
