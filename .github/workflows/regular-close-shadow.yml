@@ -30,9 +30,11 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install 'exchange-calendars==4.11' 'yfinance==1.8.0' 'google-api-python-client==2.203.0' 'google-auth==2.63.3'
-      - run: python scripts/test_regular_close_snapshot.py
+      - run: python -m unittest scripts.test_regular_close_snapshot scripts.test_official_close
       - name: Collect latest completed session (shadow by default)
         env:
+          HARVESTER_SIP_API_KEY: ${{ secrets.HARVESTER_SIP_API_KEY }}
+          HARVESTER_SIP_API_SECRET: ${{ secrets.HARVESTER_SIP_API_SECRET }}
           GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}

@@ -15,6 +15,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+try:
+    from .official_close import collect_official, collect_bars, listing_inputs, live_sources
+except ImportError:
+    from official_close import collect_official, collect_bars, listing_inputs, live_sources
+
 UTC = dt.timezone.utc
 BUFFER = dt.timedelta(minutes=15)
 DAILY_FILE = re.compile(r"[A-Z]_stocks_daily\.json")
@@ -88,12 +93,49 @@ def build_snapshot(symbols, rows, session, now, *, provider_errors=()):
             "universeCount":len(symbols), "quotes":quotes, "exceptions":exceptions}
 
 
+
+PUBLISH_MIN_OFFICIAL_COVERAGE = 0.98
+
+def build_official_snapshot(symbols, marks, missing, bars, session, now, directory_hashes, *, volume_errors=()):
+    if now < session.close + BUFFER or now >= session.valid_until:
+        raise ValueError("SESSION_WINDOW_EXPIRED")
+    expected=set(symbols)
+    if (not expected or len(symbols)!=len(expected) or set(marks)&set(missing) or
+        (set(marks)|set(missing))!=expected or set(bars)-expected or set(volume_errors)-expected):
+        raise ValueError("EXPECTED_SYMBOL_SCOPE_INVALID")
+    if set(directory_hashes)!={"nasdaq","other"} or any(not re.fullmatch(r"[a-f0-9]{64}",x) for x in directory_hashes.values()):
+        raise ValueError("LISTING_EVIDENCE_INVALID")
+    quotes={}; references={}
+    for s,m in sorted(marks.items()):
+        volume=bars[s][1] if s in bars else None
+        quotes[s]={**m,"session":session.date,"volume":volume,
+                   "volumeSource":"SIP_DAILY_REPORTED_VOLUME" if volume is not None else None,
+                   "previousClose":None}
+    for s in sorted(missing):
+        if s in bars and bars[s][1]>0:
+            references[s]={"session":session.date,"close":bars[s][0],"volume":bars[s][1],
+                           "source":"ALPACA_SIP_UNADJUSTED_DAILY_REFERENCE"}
+    return {"schemaVersion":"harvester-regular-close-v2","provider":"ALPACA_SIP_PRIMARY_OFFICIAL_M",
+            "session":session.date,"previousSession":session.previous,"closedAt":stamp(session.close),
+            "validUntil":stamp(session.valid_until),"observedAt":stamp(now),"universeCount":len(symbols),
+            "quotes":quotes,"exceptions":dict(sorted(missing.items())),"referenceQuotes":references,
+            "listingSha256":directory_hashes,"volumeFetchErrorCount":len(volume_errors)}
+
+def enforce_official_publish(snapshot):
+    if (snapshot["volumeFetchErrorCount"] or
+        set(snapshot["exceptions"].values()) & {"PRIMARY_PROVIDER_ERROR","PRIMARY_CLOSE_CONFLICT"}):
+        raise ValueError("OFFICIAL_SOURCE_ERRORS_OR_CONFLICTS")
+    if len(snapshot["quotes"])/snapshot["universeCount"]<PUBLISH_MIN_OFFICIAL_COVERAGE:
+        raise ValueError("OFFICIAL_COVERAGE_BELOW_98_PERCENT")
+
 def aggregate_snapshot(snapshot):
     """Safe for public CI artifacts: never include tickers, price rows, or Drive references."""
     return {"schemaVersion":"harvester-regular-close-summary-v1",
             "session":snapshot["session"], "closedAt":snapshot["closedAt"],
             "observedAt":snapshot["observedAt"], "universeCount":snapshot["universeCount"],
             "pricedCount":len(snapshot["quotes"]),
+            "referenceOnlyCount":len(snapshot.get("referenceQuotes",{})),
+            "priceProvider":snapshot["provider"],
             "exceptionCounts":dict(Counter(snapshot["exceptions"].values()))}
 
 
@@ -218,7 +260,7 @@ def publish_snapshot(service, folder, snapshot, raw):
     if files:
         fid=files[0]["id"]
         prior=json.loads(service.files().get_media(fileId=fid,supportsAllDrives=True).execute())
-        if prior.get("schemaVersion") != snapshot["schemaVersion"] or prior.get("session","") >= snapshot["session"]:
+        if prior.get("schemaVersion") not in {"harvester-regular-close-v1","harvester-regular-close-v2"} or prior.get("session","") >= snapshot["session"]:
             raise ValueError("SNAPSHOT_NOT_NEW_SESSION")
         saved=service.files().update(fileId=fid,media_body=media,supportsAllDrives=True,fields="id").execute()
     else:
@@ -234,6 +276,7 @@ def main():
     p.add_argument("--publish-folder")
     p.add_argument("--output", type=Path, default=Path("regular-close-shadow.json"))
     p.add_argument("--summary", type=Path)
+    p.add_argument("--provider",choices=("official","yahoo-shadow"),default="official")
     args=p.parse_args()
     start=dt.datetime.now(UTC)
     session=select_session(start)
@@ -246,13 +289,22 @@ def main():
         args.publish_folder != os.environ.get("HARVESTER_EOD_SYSTEM_MAP_FOLDER_ID") or
         args.publish_folder == args.daily_folder):
         raise SystemExit("HOLD: publish not enabled or folder mismatch")
+    if args.publish_folder and args.provider!="official":
+        raise SystemExit("HOLD: reference provider cannot publish analysis input")
     service=drive_service(bool(args.publish_folder))
     symbols=get_daily_universe(service,args.daily_folder)
-    rows,provider_errors=collect_with_backfill(symbols,session,fetch_yahoo)
+    if args.provider=="official":
+        fetch,fetch_bar=live_sources()
+        directory,hashes=listing_inputs(session.date)
+        marks,missing=collect_official(symbols,session,directory,fetch)
+        bars,volume_errors=collect_bars(symbols,session,fetch_bar)
+    else:
+        rows,provider_errors=collect_with_backfill(symbols,session,fetch_yahoo)
     observed=dt.datetime.now(UTC)
     if get_daily_universe(service,args.daily_folder) != symbols:
         raise SystemExit("HOLD: daily universe changed during collection")
-    result=build_snapshot(symbols,rows,session,observed,provider_errors=provider_errors)
+    result=(build_official_snapshot(symbols,marks,missing,bars,session,observed,hashes,volume_errors=volume_errors)
+            if args.provider=="official" else build_snapshot(symbols,rows,session,observed,provider_errors=provider_errors))
     if dt.datetime.now(UTC) >= session.valid_until:
         raise SystemExit("HOLD: session expired before publication")
     raw=json.dumps(result,ensure_ascii=False,allow_nan=False,separators=(",",":")).encode()
@@ -262,10 +314,7 @@ def main():
         with args.summary.open("x", encoding="utf-8") as f:
             json.dump(aggregate_snapshot(result), f, ensure_ascii=False, sort_keys=True)
     if args.publish_folder:
-        if provider_errors:
-            raise SystemExit("HOLD: provider batch errors remained after targeted backfill")
-        if len(result["quotes"])/len(symbols)<0.98:
-            raise SystemExit("HOLD: close coverage below candidate 98% floor")
+        enforce_official_publish(result)
         publish_snapshot(service,args.publish_folder,result,raw)
     print(f"session={session.date} expected={len(symbols)} closes={len(result['quotes'])} excluded={len(result['exceptions'])} published={bool(args.publish_folder)}")
 
