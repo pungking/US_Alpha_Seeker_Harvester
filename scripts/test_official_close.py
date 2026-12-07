@@ -44,7 +44,10 @@ class OfficialCloseTest(unittest.TestCase):
             calls.append((tuple(alias),hi))
             if hi==CLOSE+dt.timedelta(seconds=15):
                 return {"AAA":[mark(9)],"BBB":[mark(5),mark(6)]}
-            return {"CCC":[mark(8,t=DAY+"T21:00:30Z")]}
+            assert hi==CLOSE+dt.timedelta(minutes=5)
+            return {"CCC":[mark(8,t=DAY+"T21:04:04.047723704Z")],
+                    "DDD":[mark(8,t=DAY+"T21:03:00Z",condition="T"),
+                           mark(8,t=DAY+"T21:05:01Z")]}
         symbols=["AAA","BBB","CCC","DDD","EEE"]; d={s:"Q" for s in symbols if s!="EEE"}
         q,e=collect_official(symbols,SESSION,d,fetch)
         self.assertEqual([x[0] for x in calls],[("AAA","BBB","CCC","DDD"),("CCC","DDD")])

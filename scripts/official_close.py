@@ -127,7 +127,7 @@ def sip_pages(aliases,start,end,session,get):
         seen.add(token)
     raise CloseSourceError("INCOMPLETE_SIP_PAGINATION")
 
-def collect_official(symbols, session, directory, fetch, *, followup_minutes=2):
+def collect_official(symbols, session, directory, fetch):
     aliases, venues=target_map(symbols,directory)
     missing={s:"PRIMARY_LISTING_UNKNOWN" for s in symbols if s not in venues}
     featured={}
@@ -143,9 +143,12 @@ def collect_official(symbols, session, directory, fetch, *, followup_minutes=2):
             return [(s,*event_close(out.get(aliases[s],[]),venues[s],session.date,lo,hi)) for s in group]
         except (OSError,ValueError,TimeoutError,KeyError,TypeError):
             return [(s,None,"PRIMARY_PROVIDER_ERROR") for s in group]
+    # Primary markets may report an official closing auction minutes after the bell.
+    # Search the first five minutes for unresolved symbols; only primary venue M counts.
+    # The caller waits at least fifteen minutes before using any completed-session result.
     for size, lo, hi in (
         (24, session.close, session.close+dt.timedelta(seconds=15)),
-        (8, session.close, session.close+dt.timedelta(minutes=followup_minutes)),
+        (6, session.close, session.close+dt.timedelta(minutes=5)),
     ):
         groups=[pending[offset:offset+size] for offset in range(0,len(pending),size)]
         with ThreadPoolExecutor(max_workers=6) as pool:
