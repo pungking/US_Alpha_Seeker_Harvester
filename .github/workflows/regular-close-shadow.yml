@@ -1,6 +1,13 @@
 name: Regular Session Close Snapshot
 
 on:
+  pull_request:
+    paths:
+      - .github/workflows/regular-close-shadow.yml
+      - scripts/official_close.py
+      - scripts/regular_close_snapshot.py
+      - scripts/test_official_close.py
+      - scripts/test_regular_close_snapshot.py
   workflow_dispatch:
     inputs:
       publish:
@@ -20,8 +27,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  offline-contract:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install 'exchange-calendars==4.11' 'pandas==2.3.3'
+      - run: python -m unittest scripts.test_regular_close_snapshot scripts.test_official_close
+
   close:
-    if: github.event_name == 'workflow_dispatch' || vars.HARVESTER_EOD_SCHEDULE == 'true'
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && vars.HARVESTER_EOD_SCHEDULE == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
