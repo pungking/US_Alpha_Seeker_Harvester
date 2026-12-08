@@ -16,12 +16,14 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 try:
-    from .official_close import collect_official, collect_bars, listing_inputs, live_sources
+    from .official_close import (collect_official, collect_bars, listing_inputs, live_sources,
+                                 OFFICIAL_CLOSE_LOOKBACK, SIP_HISTORICAL_LAG)
 except ImportError:
-    from official_close import collect_official, collect_bars, listing_inputs, live_sources
+    from official_close import (collect_official, collect_bars, listing_inputs, live_sources,
+                                 OFFICIAL_CLOSE_LOOKBACK, SIP_HISTORICAL_LAG)
 
 UTC = dt.timezone.utc
-BUFFER = dt.timedelta(minutes=15)
+BUFFER = OFFICIAL_CLOSE_LOOKBACK + SIP_HISTORICAL_LAG + dt.timedelta(minutes=1)
 DAILY_FILE = re.compile(r"[A-Z]_stocks_daily\.json")
 SAFE_ID = re.compile(r"[A-Za-z0-9_-]{10,150}")
 SNAPSHOT_NAME = "HARVESTER_REGULAR_CLOSE_LATEST.json"

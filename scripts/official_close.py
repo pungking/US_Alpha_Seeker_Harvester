@@ -21,6 +21,8 @@ DIRECTORY = "https://www.nasdaqtrader.com/dynamic/SymDir/"
 TRADES = "https://data.alpaca.markets/v2/stocks/trades"
 MAX_PAGES = 50
 LIMIT = 10000
+OFFICIAL_CLOSE_LOOKBACK = dt.timedelta(minutes=5)
+SIP_HISTORICAL_LAG = dt.timedelta(minutes=15)
 TRADE_TIME = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$")
 
 class CloseSourceError(ValueError):
@@ -145,10 +147,10 @@ def collect_official(symbols, session, directory, fetch):
             return [(s,None,"PRIMARY_PROVIDER_ERROR") for s in group]
     # Primary markets may report an official closing auction minutes after the bell.
     # Search the first five minutes for unresolved symbols; only primary venue M counts.
-    # The caller waits at least fifteen minutes before using any completed-session result.
+    # The caller allows the full event window and the historical SIP delay to elapse.
     for size, lo, hi in (
         (24, session.close, session.close+dt.timedelta(seconds=15)),
-        (6, session.close, session.close+dt.timedelta(minutes=5)),
+        (6, session.close, session.close+OFFICIAL_CLOSE_LOOKBACK),
     ):
         groups=[pending[offset:offset+size] for offset in range(0,len(pending),size)]
         with ThreadPoolExecutor(max_workers=6) as pool:
@@ -164,11 +166,15 @@ def collect_official(symbols, session, directory, fetch):
 
 BARS = "https://data.alpaca.markets/v2/stocks/bars"
 
-def bar_pages(aliases,session,get):
+def bar_pages(aliases,session,get,*,close):
     expected=set(aliases); out={}; token=None; seen=set()
     day=dt.date.fromisoformat(session)
     start=dt.datetime.combine(day,dt.time(),tzinfo=NY)
-    stop=dt.datetime.combine(day+dt.timedelta(days=1),dt.time(),tzinfo=NY)-dt.timedelta(seconds=1)
+    # Alpaca filters on the daily bar's session-start timestamp; avoid querying ahead
+    # into the free SIP plan's embargoed period, or all reference bars can be rejected.
+    if close.utcoffset() is None or close.astimezone(NY).date()!=day or close<=start:
+        raise CloseSourceError("BAR_CLOSE_OUTSIDE_SESSION")
+    stop=close
     for _ in range(MAX_PAGES):
         q={"symbols":",".join(aliases),"start":wire_utc(start),"end":wire_utc(stop),
            "feed":"sip","adjustment":"raw","asof":session,"timeframe":"1Day","limit":LIMIT}
@@ -201,7 +207,7 @@ def collect_bars(symbols,session,fetch):
     for i in range(0,len(symbols),80):
         group=symbols[i:i+80]
         try:
-            got=fetch([aliases[s] for s in group],session.date)
+            got=fetch([aliases[s] for s in group],session.date,session.close)
             if set(got)-{aliases[s] for s in group}: raise CloseSourceError("BAR_RESPONSE_SCOPE_INVALID")
         except (OSError,ValueError,KeyError,TypeError):
             bad.update(group)
@@ -215,4 +221,4 @@ def live_sources():
     headers={"APCA-API-KEY-ID":key,"APCA-API-SECRET-KEY":secret}
     get=lambda url:download(url,headers)
     return (lambda aliases,lo,hi,day:sip_pages(aliases,lo,hi,day,get),
-            lambda aliases,day:bar_pages(aliases,day,get))
+            lambda aliases,day,close:bar_pages(aliases,day,get,close=close))

@@ -15,9 +15,10 @@ on:
         type: boolean
         default: false
   schedule:
-    # 21:19 UTC covers both 20:00 and 21:00 UTC New York closes.
+    # 21:25 UTC covers both New York closing times plus the 5m close window
+    # and 15m historical SIP embargo, with a small margin.
     # Leave unarmed until a measured shadow run passes; Python validates the session calendar.
-    - cron: '19 21 * * 1-5'
+    - cron: '25 21 * * 1-5'
 
 permissions:
   contents: read

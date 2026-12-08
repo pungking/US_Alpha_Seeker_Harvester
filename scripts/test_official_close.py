@@ -10,7 +10,7 @@ DAY="2026-12-04"
 CLOSE=utc(DAY+"T21:00:00+00:00")
 NEXT=utc("2026-12-07T21:00:00+00:00")
 SESSION=Session(DAY,"2026-12-03",CLOSE,NEXT)
-AT=CLOSE+dt.timedelta(minutes=20)
+AT=CLOSE+dt.timedelta(minutes=21)
 STAMP=DAY+"T21:00:00.138671234Z"
 H={"nasdaq":"a"*64,"other":"b"*64}
 
@@ -76,11 +76,21 @@ class OfficialCloseTest(unittest.TestCase):
             sip_pages(["X"],CLOSE,AT,DAY,lambda _:json.dumps({"trades":{},"next_page_token":"same"}))
 
     def test_sip_reference_bar_keeps_zero_volume(self):
-        r=bar_pages(["X"],DAY,lambda _:json.dumps({"bars":{"X":[{"t":DAY+"T05:00:00Z","c":4,"v":0}]}}))
+        def get(url):
+            from urllib.parse import parse_qs, urlparse
+            q=parse_qs(urlparse(url).query)
+            self.assertEqual(q['end'],[DAY+'T21:00:00Z'])
+            self.assertEqual(q['start'],[DAY+'T05:00:00Z'])
+            return json.dumps({"bars":{"X":[{"t":DAY+"T05:00:00Z","c":4,"v":0}]}})
+        r=bar_pages(["X"],DAY,get,close=CLOSE)
         self.assertEqual(r,{"X":(4,0)})
         self.assertEqual(collect_bars(["X"],SESSION,lambda *_: r),(r,set()))
         with self.assertRaisesRegex(CloseSourceError,"BAR_RESPONSE_VALUE"):
-            bar_pages(["X"],DAY,lambda _:json.dumps({"bars":{"X":[{"t":"2026-12-03T05:00:00Z","c":4,"v":0}]}}))
+            bar_pages(["X"],DAY,lambda _:json.dumps({"bars":{"X":[{"t":"2026-12-03T05:00:00Z","c":4,"v":0}]}}),close=CLOSE)
+        with self.assertRaisesRegex(CloseSourceError,"BAR_CLOSE_OUTSIDE_SESSION"):
+            bar_pages(["X"],DAY,get,close=NEXT)
+        early=utc("2026-11-27T18:00:00+00:00")
+        self.assertEqual(bar_pages(["X"],"2026-11-27",lambda url: (self.assertIn('end=2026-11-27T18%3A00%3A00Z',url) or '{"bars":{}}'),close=early),{})
 
     def test_holiday_early_close_marker_uses_session_close(self):
         c=utc("2026-11-27T18:00:00+00:00")
